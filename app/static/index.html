@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ABAC Заявки</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Экран входа -->
+  <div id="login-view" class="login-screen hidden">
+    <div class="login-container">
+      <div class="login-left">
+        <div class="brand-badge">ABAC</div>
+        <h1>Городские заявки</h1>
+        <p class="subtitle">
+          Демонстрация атрибутной модели разграничения доступа (Attribute-Based Access Control):
+          3 роли, 3 атрибута, поддержка wildcard <code>*</code> и возврата статусов.
+        </p>
+
+        <form id="login-form" class="card login-form">
+          <h2>Вход в систему</h2>
+          <label class="field">
+            <span>Логин</span>
+            <input type="text" id="login-username" name="username" placeholder="например, exec_elec_north" required autocomplete="username" />
+          </label>
+          <label class="field">
+            <span>Пароль</span>
+            <input type="password" id="login-password" name="password" placeholder="demo" required autocomplete="current-password" />
+          </label>
+          <div id="login-error" class="form-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-full">Войти</button>
+          <p class="hint">
+            Для всех тестовых аккаунтов пароль: <code id="demo-password-hint">demo</code>
+          </p>
+        </form>
+
+        <div class="abac-summary-card">
+          <h3>Атрибуты модели</h3>
+          <div class="summary-grid">
+            <div>
+              <strong>Субъект</strong>
+              <ul>
+                <li><code>role</code>: роль</li>
+                <li><code>work_type</code>: отдел (или <code>*</code>)</li>
+                <li><code>district</code>: район (или <code>*</code>)</li>
+              </ul>
+            </div>
+            <div>
+              <strong>Объект (заявка)</strong>
+              <ul>
+                <li><code>work_type</code>: вид работ</li>
+                <li><code>district</code>: район города</li>
+                <li><code>status</code>: 4 статуса</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="login-right">
+        <div class="quick-header">
+          <h2>Быстрый вход для демонстрации</h2>
+          <p>Нажмите на любую учётную запись, чтобы войти с нужным набором атрибутов:</p>
+        </div>
+        <div id="quick-users-list" class="quick-users-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Основной интерфейс -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="brand-logo">A</div>
+          <div>
+            <div class="brand-title">ABAC Заявки</div>
+            <div class="brand-sub">Атрибутная модель доступа · FastAPI + SQLite</div>
+          </div>
+        </div>
+
+        <div class="topbar-user">
+          <div class="user-info">
+            <div class="user-name" id="current-user-name">—</div>
+            <div class="user-attrs" id="current-user-attrs"></div>
+          </div>
+          <button id="btn-new-ticket" class="btn btn-primary btn-sm">+ Подать заявку</button>
+          <button id="btn-switch-user" class="btn btn-outline btn-sm">Сменить роль</button>
+          <button id="btn-logout" class="btn btn-ghost btn-sm" title="Выйти">Выйти</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="tickets">
+          Заявки <span class="tab-count" id="tab-tickets-count">0</span>
+        </button>
+        <button class="tab" data-tab="matrix">Отладчик ABAC</button>
+        <button class="tab" data-tab="policies">Политики ABAC</button>
+        <button class="tab" data-tab="audit">Журнал доступа</button>
+      </nav>
+
+      <!-- Вкладка 1: Заявки -->
+      <section id="tab-tickets" class="tab-panel active">
+        <div id="role-banner" class="role-banner"></div>
+
+        <div class="toolbar">
+          <div class="filters">
+            <select id="filter-status" aria-label="Фильтр по статусу">
+              <option value="">Все статусы</option>
+            </select>
+            <select id="filter-work-type" aria-label="Фильтр по виду работ">
+              <option value="">Все виды работ</option>
+            </select>
+            <select id="filter-district" aria-label="Фильтр по району">
+              <option value="">Все районы</option>
+            </select>
+            <button id="btn-reset-filters" class="btn btn-ghost btn-sm">Сбросить</button>
+          </div>
+          <div class="stats" id="tickets-stats"></div>
+        </div>
+
+        <div id="tickets-list" class="tickets-list"></div>
+      </section>
+
+      <!-- Вкладка 2: Отладчик ABAC -->
+      <section id="tab-matrix" class="tab-panel">
+        <div class="info-banner">
+          <div>
+            <strong>Матрица решений ABAC по всем заявкам в базе данных.</strong>
+            Показывает, какие действия разрешены (<code>ALLOW</code>) или запрещены (<code>DENY</code>)
+            текущему пользователю и почему. Нажмите на любую ячейку, чтобы увидеть причину или
+            отправить реальный запрос к API и получить ответ сервера (<code>200</code> / <code>403</code>).
+          </div>
+          <button id="btn-refresh-matrix" class="btn btn-outline btn-sm">Обновить</button>
+        </div>
+        <div id="matrix-result-box" class="api-result-box hidden"></div>
+        <div class="table-wrap card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Заявка</th>
+                <th>Атрибуты объекта</th>
+                <th>Просмотр</th>
+                <th>В работу</th>
+                <th>В «создана»</th>
+                <th>Выполнена</th>
+                <th>В работу (возврат)</th>
+                <th>Подтвердить</th>
+              </tr>
+            </thead>
+            <tbody id="matrix-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Вкладка 3: Политики ABAC -->
+      <section id="tab-policies" class="tab-panel">
+        <div class="info-banner">
+          <div>
+            <strong>Декларативный реестр политик (<code>default-deny</code>).</strong>
+            Все права проверяются единым движком <code>app/abac.py</code> на бэкенде.
+            Значение <code>*</code> (или отсутствие атрибута) в атрибутах пользователя означает «любое значение».
+          </div>
+        </div>
+        <div class="table-wrap card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Правило</th>
+                <th>Роль</th>
+                <th>Действия</th>
+                <th>Совпадение атрибутов</th>
+                <th>Статусы заявки</th>
+              </tr>
+            </thead>
+            <tbody id="policies-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Вкладка 4: Журнал доступа -->
+      <section id="tab-audit" class="tab-panel">
+        <div class="info-banner">
+          <div>
+            <strong>Журнал решений доступа (SQLite <code>audit_log</code>).</strong>
+            Фиксируются все попытки выполнения действий, прямых запросов к заявкам (включая <code>403 Forbidden</code>) и подача новых заявок.
+          </div>
+          <button id="btn-refresh-audit" class="btn btn-outline btn-sm">Обновить</button>
+        </div>
+        <div class="table-wrap card">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Время (UTC)</th>
+                <th>Пользователь</th>
+                <th>Заявка</th>
+                <th>Действие</th>
+                <th>Решение</th>
+                <th>Политика и причина</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Модальное окно: Подача новой заявки -->
+  <div id="modal-new-ticket" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="new-ticket-title">
+    <div class="modal-backdrop" data-close="modal-new-ticket"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="new-ticket-title">Подать новую заявку</h2>
+        <button class="modal-close" data-close="modal-new-ticket" aria-label="Закрыть">&times;</button>
+      </div>
+      <form id="new-ticket-form" class="modal-body">
+        <p class="modal-hint">Новая заявка поступает в систему со статусом <strong>«создана»</strong>.</p>
+        <label class="field">
+          <span>Заголовок заявки</span>
+          <input type="text" id="ticket-title" required minlength="3" maxlength="160" placeholder="Например: Не работает светофор на перекрёстке" />
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>Вид работ</span>
+            <select id="ticket-work-type" required></select>
+          </label>
+          <label class="field">
+            <span>Район города</span>
+            <select id="ticket-district" required></select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Описание</span>
+          <textarea id="ticket-description" rows="3" maxlength="1000" placeholder="Уточните адрес и детали проблемы..."></textarea>
+        </label>
+        <div id="new-ticket-error" class="form-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" data-close="modal-new-ticket">Отмена</button>
+          <button type="submit" class="btn btn-primary">Создать заявку</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Переключатель пользователей -->
+  <div id="modal-switch-user" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="switch-user-title">
+    <div class="modal-backdrop" data-close="modal-switch-user"></div>
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="switch-user-title">Переключить пользователя (для демонстрации ролей)</h2>
+        <button class="modal-close" data-close="modal-switch-user" aria-label="Закрыть">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="switch-users-list" class="quick-users-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Детали ABAC по заявке -->
+  <div id="modal-ticket-abac" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ticket-abac-title">
+    <div class="modal-backdrop" data-close="modal-ticket-abac"></div>
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="ticket-abac-title">Проверка ABAC по заявке</h2>
+        <button class="modal-close" data-close="modal-ticket-abac" aria-label="Закрыть">&times;</button>
+      </div>
+      <div class="modal-body" id="ticket-abac-body"></div>
+    </div>
+  </div>
+
+  <!-- Уведомления (toasts) -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
